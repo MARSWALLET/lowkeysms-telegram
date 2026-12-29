@@ -1,6 +1,6 @@
 const { Markup } = require('telegraf');
 const apiClient = require('../api/client');
-const { formatMoney, getCountryFlag, getRemainingTime } = require('../utils/formatters');
+const { formatMoney, getCountryFlag, getRemainingTime, escapeHtml } = require('../utils/formatters');
 const { getUnlinkedKeyboard } = require('../keyboards/mainKeyboards');
 const { identifyUser } = require('../socket/socketClient');
 
@@ -502,11 +502,11 @@ async function handleViewRentalMessages(ctx) {
 
         if (messages.length === 0) {
             return ctx.editMessageText(
-                `📩 *Inbox for* ${flag} \`${phone}\`\n\n` +
-                `_No inbound SMS messages received yet._\n\n` +
+                `📩 <b>Inbox for</b> ${flag} <code>${escapeHtml(phone)}</code>\n\n` +
+                `<i>No inbound SMS messages received yet.</i>\n\n` +
                 `When an SMS or verification code is sent to this number, it will be delivered here automatically in real-time.`,
                 {
-                    parse_mode: 'Markdown',
+                    parse_mode: 'HTML',
                     ...Markup.inlineKeyboard([
                         [Markup.button.callback('🔄 Refresh Inbox', `rent_view_msgs_${rentalId}`)],
                         [Markup.button.callback('🔙 Back to My Numbers', 'action_my_rentals')]
@@ -515,25 +515,25 @@ async function handleViewRentalMessages(ctx) {
             );
         }
 
-        let msgText = `📩 *Inbox for* ${flag} \`${phone}\` (${messages.length} message${messages.length === 1 ? '' : 's'}):\n\n`;
+        let msgText = `📩 <b>Inbox for</b> ${flag} <code>${escapeHtml(phone)}</code> (${messages.length} message${messages.length === 1 ? '' : 's'}):\n\n`;
 
         messages.slice(-10).reverse().forEach((msg, idx) => {
-            const code = msg.code ? `🔑 *Code:* \`${msg.code}\`\n` : '';
-            const sender = msg.sender ? `👤 *From:* \`${msg.sender}\`\n` : '';
-            const receivedAt = msg.receivedAt ? `🕒 \`${new Date(msg.receivedAt).toLocaleTimeString()}\`\n` : '';
-            const text = msg.message || msg.fullSms || '';
+            const code = msg.code ? `🔑 <b>Code:</b> <code>${escapeHtml(msg.code)}</code>\n` : '';
+            const sender = msg.sender ? `👤 <b>From:</b> <code>${escapeHtml(msg.sender)}</code>\n` : '';
+            const receivedAt = msg.receivedAt ? `🕒 <code>${escapeHtml(new Date(msg.receivedAt).toLocaleTimeString())}</code>\n` : '';
+            const text = escapeHtml(msg.message || msg.fullSms || msg.text || '');
 
             msgText +=
-                `*Message ${idx + 1}:*\n` +
+                `<b>Message ${idx + 1}:</b>\n` +
                 sender +
                 code +
                 receivedAt +
-                `💬 \`${text}\`\n\n` +
+                `💬 <code>${text}</code>\n\n` +
                 `──────────────────\n\n`;
         });
 
         await ctx.editMessageText(msgText, {
-            parse_mode: 'Markdown',
+            parse_mode: 'HTML',
             ...Markup.inlineKeyboard([
                 [Markup.button.callback('🔄 Refresh Inbox', `rent_view_msgs_${rentalId}`)],
                 [Markup.button.callback('🔙 Back to My Numbers', 'action_my_rentals')]

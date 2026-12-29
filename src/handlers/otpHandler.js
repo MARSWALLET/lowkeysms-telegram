@@ -6,6 +6,18 @@ const { Markup } = require('telegraf');
 
 // Track last known balances per user so we only notify on credits (deposits / auto-refunds), never purchase debits
 const lastKnownBalances = new Map();
+// Short-lived deduplication map so identical SMS events (e.g. otp_received + chat_message_received) never double-notify
+const recentSmsNotifications = new Map();
+
+function isDuplicateSms(key) {
+    const now = Date.now();
+    for (const [k, ts] of recentSmsNotifications.entries()) {
+        if (now - ts > 15000) recentSmsNotifications.delete(k);
+    }
+    if (recentSmsNotifications.has(key)) return true;
+    recentSmsNotifications.set(key, now);
+    return false;
+}
 
 /**
  * Register real-time Socket.io event listeners on the Telegram Bot
@@ -18,10 +30,20 @@ function setupRealtimeListeners(bot) {
         try {
             console.log('[Real-time Event] OTP Received via Socket.io:', data);
             const numberId = String(data.numberId || '');
-            const code = escapeHtml(data.otp || data.code || 'Received');
-            const fullText = escapeHtml(data.message || data.fullSms || '');
+            const rawText = String(data.message || data.fullSms || data.text || '').trim();
+            let rawCode = String(data.otp || data.code || '').trim();
+            if ((!rawCode || /^(message|new message|received)$/i.test(rawCode)) && rawText) {
+                const match = rawText.match(/\b\d{4,8}\b/);
+                if (match) rawCode = match[0];
+            }
+
+            const dedupKey = `${numberId}:${rawCode}:${rawText.slice(0, 80)}`;
+            if (isDuplicateSms(dedupKey)) return;
+
+            const code = escapeHtml(rawCode || 'Received');
+            const fullText = escapeHtml(rawText);
             const phone = escapeHtml(data.phoneNumber || data.phone || 'Your Number');
-            const sender = escapeHtml(data.sender || 'Service');
+            const sender = escapeHtml(data.sender || data.serviceName || 'Service');
 
             // Check if there is an active purchase card in memory
             const activeOrder = activeOrders.get(numberId);
@@ -30,6 +52,8 @@ function setupRealtimeListeners(bot) {
                 const { chatId, messageId, phoneNumber, serviceName, countryCode, serviceId } = activeOrder;
                 const safePhone = escapeHtml(phoneNumber);
                 const safeService = escapeHtml(serviceName);
+                const smsBlockEdit = fullText ? `📩 <b>Full SMS:</b>\n<code>${fullText}</code>\n\n` : '\n';
+                const smsBlockPush = fullText ? `\n\n📩 <b>Full SMS:</b>\n<code>${fullText}</code>` : '';
 
                 const actionRows = [];
                 if (countryCode && serviceId) {
@@ -55,7 +79,7 @@ function setupRealtimeListeners(bot) {
                         `📱 <b>Phone Number:</b> <code>${safePhone}</code>\n` +
                         `🏢 <b>Service:</b> ${safeService}\n` +
                         `🔑 <b>OTP Code:</b> <code>${code}</code> <i>(Tap to copy)</i>\n` +
-                        `📩 <b>Full SMS:</b> <code>${fullText}</code>\n\n` +
+                        smsBlockEdit +
                         `✨ <b>Status:</b> Completed`,
                         {
                             parse_mode: 'HTML',
@@ -72,8 +96,8 @@ function setupRealtimeListeners(bot) {
                     `🎉 <b>New SMS Verification Code!</b>\n\n` +
                     `🏢 <b>Service:</b> ${safeService}\n` +
                     `📱 <b>Number:</b> <code>${safePhone}</code>\n\n` +
-                    `🔑 <b>Code:</b> <code>${code}</code> <i>(Tap to copy)</i>\n\n` +
-                    `📩 <code>${fullText}</code>`,
+                    `🔑 <b>Code:</b> <code>${code}</code> <i>(Tap to copy)</i>` +
+                    smsBlockPush,
                     {
                         parse_mode: 'HTML',
                         ...Markup.inlineKeyboard(actionRows)
@@ -87,8 +111,11 @@ function setupRealtimeListeners(bot) {
                 const targetChatId = userId ? getTelegramIdByUserId(userId) : null;
 
                 if (targetChatId) {
-                    const codeLine = data.otp || data.code
+                    const codeLine = rawCode
                         ? `🔑 <b>Code:</b> <code>${code}</code> <i>(Tap to copy)</i>\n`
+                        : '';
+                    const msgBlock = fullText
+                        ? `💬 <b>Full Message:</b>\n<code>${fullText}</code>`
                         : '';
                     await bot.telegram.sendMessage(
                         targetChatId,
@@ -96,7 +123,7 @@ function setupRealtimeListeners(bot) {
                         `📱 <b>To:</b> <code>${phone}</code>\n` +
                         `👤 <b>From:</b> <b>${sender}</b>\n` +
                         `${codeLine}` +
-                        `💬 <b>Message:</b>\n<code>${fullText}</code>`,
+                        `${msgBlock}`,
                         {
                             parse_mode: 'HTML',
                             ...Markup.inlineKeyboard([
@@ -116,18 +143,28 @@ function setupRealtimeListeners(bot) {
     onEvent('chat_message_received', async (data) => {
         try {
             const msg = data.message || data;
-            const from = escapeHtml(msg.from || 'Sender');
-            const to = escapeHtml(msg.to || 'Your Rental');
-            const text = escapeHtml(msg.text || msg.body || '');
-            const userId = msg.userId || (msg.user && (msg.user._id || msg.user.id || msg.user));
+            const rawText = String(msg.text || msg.body || data.text || '').trim();
+            const rentalId = String(msg.rentalId || data.rentalId || '');
+            const codeMatch = rawText.match(/\b\d{4,8}\b/);
+            const rawCode = codeMatch ? codeMatch[0] : '';
+
+            // Skip if otp_received already sent this exact message in the last 15s
+            if (isDuplicateSms(`${rentalId}:${rawCode}:${rawText.slice(0, 80)}`)) return;
+
+            const from = escapeHtml(msg.from || msg.remotePhoneNumber || data.from || 'Sender');
+            const to = escapeHtml(msg.to || msg.rentalPhoneNumber || data.to || 'Your Rental');
+            const text = escapeHtml(rawText);
+            const userId = data.userId || msg.userId || (msg.user && (msg.user._id || msg.user.id || msg.user));
 
             const targetChatId = userId ? getTelegramIdByUserId(userId) : null;
             if (targetChatId) {
+                const codeLine = rawCode ? `🔑 <b>Code:</b> <code>${escapeHtml(rawCode)}</code> <i>(Tap to copy)</i>\n` : '';
                 await bot.telegram.sendMessage(
                     targetChatId,
                     `📩 <b>Inbound SMS on Rental Number!</b>\n\n` +
                     `📱 <b>To:</b> <code>${to}</code> (Rental)\n` +
-                    `👤 <b>From:</b> <code>${from}</code>\n\n` +
+                    `👤 <b>From:</b> <code>${from}</code>\n` +
+                    `${codeLine}\n` +
                     `💬 <code>${text}</code>`,
                     {
                         parse_mode: 'HTML',

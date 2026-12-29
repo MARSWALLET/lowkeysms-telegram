@@ -417,14 +417,23 @@ async function handleCheckOtp(ctx) {
     const session = await apiClient.getUserSession(telegramId);
     if (!session) return ctx.answerCbQuery('Session expired.');
 
-    await ctx.answerCbQuery('Checking for SMS...');
-
     try {
         const res = await apiClient.checkOtp(session.token, numberId);
-        if (res.success && res.otps && res.otps.length > 0) {
-            const latestOtp = res.otps[res.otps.length - 1];
-            const code = escapeHtml(latestOtp.code || 'Received');
-            const fullMessage = escapeHtml(latestOtp.message || latestOtp.fullSms || '');
+        const otps = res?.data?.otps || res?.otps || [];
+
+        if (res?.success && otps.length > 0) {
+            await ctx.answerCbQuery('✅ SMS received!').catch(() => {});
+
+            const latestOtp = otps[otps.length - 1];
+            const rawMessage = String(latestOtp.message || latestOtp.fullSms || latestOtp.text || '').trim();
+            let rawCode = String(latestOtp.code || '').trim();
+            if ((!rawCode || /^(message|new message|received)$/i.test(rawCode)) && rawMessage) {
+                const match = rawMessage.match(/\b\d{4,8}\b/);
+                if (match) rawCode = match[0];
+            }
+
+            const code = escapeHtml(rawCode || 'Received');
+            const fullMessage = escapeHtml(rawMessage);
             const orderMeta = activeOrders.get(String(numberId));
             const kbRows = [];
             if (orderMeta?.countryCode && orderMeta?.serviceId) {
@@ -432,23 +441,53 @@ async function handleCheckOtp(ctx) {
                     Markup.button.callback(`🔁 Buy ${orderMeta.serviceName} Again`, `buy_srv_${orderMeta.countryCode}_${orderMeta.serviceId}`),
                     Markup.button.callback('📱 Buy Another', 'action_buy_menu')
                 ]);
+            } else {
+                kbRows.push([Markup.button.callback('📱 Buy Another Number', 'action_buy_menu')]);
             }
+            kbRows.push([Markup.button.callback('🏠 Main Menu', 'action_main_menu')]);
+
+            const phoneLine = orderMeta?.phoneNumber ? `📱 <b>Number:</b> <code>${escapeHtml(orderMeta.phoneNumber)}</code>\n` : '';
+            const serviceLine = orderMeta?.serviceName ? `🏢 <b>Service:</b> ${escapeHtml(orderMeta.serviceName)}\n` : '';
+            const msgLine = fullMessage ? `📩 <b>Full SMS:</b>\n<code>${fullMessage}</code>\n\n` : '\n';
 
             await ctx.reply(
                 `✅ <b>SMS Received for your number!</b>\n\n` +
+                serviceLine +
+                phoneLine +
                 `🔑 <b>OTP Code:</b> <code>${code}</code> <i>(Tap to copy)</i>\n` +
-                `📩 <b>Message:</b> <code>${fullMessage}</code>\n\n` +
+                msgLine +
                 `Thank you for using LowkeySMS!`,
                 {
                     parse_mode: 'HTML',
-                    ...(kbRows.length ? Markup.inlineKeyboard(kbRows) : {})
+                    ...Markup.inlineKeyboard(kbRows)
                 }
             );
+
+            if (orderMeta?.chatId && orderMeta?.messageId) {
+                try {
+                    await ctx.telegram.editMessageText(
+                        orderMeta.chatId,
+                        orderMeta.messageId,
+                        null,
+                        `✅ <b>SMS Received for ${escapeHtml(orderMeta.serviceName || 'Service')}!</b>\n\n` +
+                        phoneLine +
+                        serviceLine +
+                        `🔑 <b>OTP Code:</b> <code>${code}</code> <i>(Tap to copy)</i>\n` +
+                        (fullMessage ? `📩 <b>Full SMS:</b> <code>${fullMessage}</code>\n\n` : '\n') +
+                        `✨ <b>Status:</b> Completed`,
+                        {
+                            parse_mode: 'HTML',
+                            ...Markup.inlineKeyboard(kbRows)
+                        }
+                    );
+                } catch (_) { /* ignore if already edited */ }
+                activeOrders.delete(String(numberId));
+            }
         } else {
-            await ctx.answerCbQuery('⏳ No SMS received yet. Still waiting...', { show_alert: true });
+            await ctx.answerCbQuery('⏳ No SMS received yet. Still waiting...', { show_alert: true }).catch(() => {});
         }
     } catch (error) {
-        await ctx.answerCbQuery('Error checking OTP: ' + (error.response?.data?.message || error.message), { show_alert: true });
+        await ctx.answerCbQuery('Error checking OTP: ' + (error.response?.data?.message || error.message), { show_alert: true }).catch(() => {});
     }
 }
 

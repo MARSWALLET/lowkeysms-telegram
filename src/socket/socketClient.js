@@ -76,6 +76,18 @@ function initSocket(bot) {
         emitEvent('otp_received', data);
     });
 
+    // ── Rental Chat Message Listener ────────────────────────────────────────
+    socket.on('chat_message_received', (data) => {
+        console.log(`[Socket.io] Real-time chat message received:`, data);
+        emitEvent('chat_message_received', data);
+    });
+
+    // ── Rental SMS Event Listener ───────────────────────────────────────────
+    socket.on('rental_message_received', (data) => {
+        console.log(`[Socket.io] Real-time rental SMS received:`, data);
+        emitEvent('rental_message_received', data);
+    });
+
     // ── Global Balance Updated Listener ─────────────────────────────────────
     socket.on('balance_updated', (data) => {
         console.log(`[Socket.io] Balance updated event:`, data);
